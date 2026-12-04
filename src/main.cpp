@@ -1,8 +1,5 @@
 #include <Arduino.h>
 #include <SPI.h>
-#include <Wire.h>
-#include <Adafruit_GFX.h>
-#include <Adafruit_SSD1306.h>
 #include <AudioFileSourcePROGMEM.h>
 #include <AudioGeneratorMP3.h>
 #include <AudioOutputI2S.h>
@@ -10,88 +7,71 @@
 
 #include "crossing_mp3.h"
 
-// Seven 49E Hall sensors through one 74HC4051. GPIO18 drives the MOS.
+// Experiment 5a: gate open alarm.
+// Pin map matches the gp1–gp6 shared board layout for the same parts.
+// The expansion-board jumper is set to 5V, so every red pin is 5V.
 //
-// 74HC4051, powered at 3.3V:
-//   VCC -> 3.3V.  GND, VEE, E -> black G.
-//   S0 -> yellow 27, S1 -> yellow 14, S2 -> yellow 12, Z -> yellow 34.
-//   Y0..Y6 -> 49E OUT 1..7.  Y7 unused.
-// Each 49E: VCC -> 3.3V, GND -> black G, marked face outward.
+// Gate magnet: one 49E Hall sensor. Gate closed = magnet near.
+// Gate open (magnet leaves) without an Octopus key tap = alarm.
+// Alarm = three LEDs blink together + looping alarm.mp3 clip.
+// Key tap plays the usual octopus.mp3 beep and arms a quiet open.
+// Authorized open: three LEDs flash once (brief on), no alarm sound.
+// Closing the gate again clears alarm/flash and clears the key arm.
 //
-// Each sensor is compared with its own idle voltage, taken at boot with
-// no magnet nearby. N is a drop, S is a rise. Idle levels differ per
-// channel, so a fixed threshold falsely treats the low channels as N.
+// 49E, 3.3V only. Same ADC1 input the groups use as Hall Z:
+//   VCC -> the 3.3V pin at the board edge.
+//   GND -> GND under that 3.3V pin.
+//   OUT -> yellow 35 (GPIO35, input-only).
+// Boot with the magnet away so idle calibration is clean. Then close the
+// gate so the magnet sits near the sensor. Marked face toward the magnet.
 //
-// SG90 on GPIO13: orange wire to yellow 13, red wire to a red 5V pin,
-// brown wire to black G. S present turns it to 180 degrees. Otherwise 0.
-// After S is seen, it stays at 180 until south is absent for kSouthHoldScans
-// scans, so one unstable reading cannot swing it back.
+// Three 5V LEDs with built-in resistors (gp5 style, plus one more).
+// Red wire to the GPIO yellow pin, black wire to black G.
+// Never wire an LED to a red 5V pin.
+//   LED1 -> yellow 18, LED2 -> yellow 19, LED3 -> yellow R23.
+// R23 is the board print for GPIO23. No servo on this experiment.
 //
-// MAX98357A: LRC -> yellow 33, BCLK -> yellow 25, DIN -> yellow 26.
-// VIN -> red 5V, GND -> black G. Leave GAIN and SD empty.
-// The speaker connects to the module's speaker terminals.
-// While any S is present the 4 second crossing clip loops.
-// A card tap interrupts it with one error or octopus beep, then the loop resumes.
+// MAX98357A, 5V supply (same as gp2/gp3/gp4/gp6):
+//   LRC -> yellow 17, BCLK -> yellow 16, DIN -> yellow 4.
+//   VIN -> P4 red 5V (not 3.3V). GND -> P4 black.
+//   Leave GAIN and SD empty.
 //
-// 0.96 inch SSD1306, 128x64, I2C. Wired as plugged on the top-right header:
-//   VCC -> VCC, GND -> GND, SCL -> D21, SDA -> D22.
-// S present draws a cross. N present draws a tick. Neither leaves the screen blank.
-//
-// RC522, powered at 3.3V only. The red VCC rail is 5V, so do not use it.
-//   3.3V -> 3V3, GND -> black G, RST -> yellow 16, SDA -> yellow 5,
-//   SCK -> yellow 17, MOSI -> yellow 23, MISO -> yellow 19. IRQ stays empty.
-// The latest N or S stays saved after the magnet leaves. A tap uses that
-// saved record, then clears it. S shows -$2.0 and the error clip.
-// N shows +$2.0 and the octopus beep. No saved record does neither.
+// RC522, 3.3V only. Same plug map as gp6. Do not use a red 5V pin.
+//   3.3V -> the middle 3.3V pin. GND -> black under that pin.
+//   Edge 3.3V feeds the gate 49E; middle 3.3V feeds only the RC522.
+//   RST -> yellow 32, SDA -> yellow 26, SCK -> yellow 33,
+//   MOSI -> yellow 25, MISO -> yellow 34.
+//   IRQ stays empty. P35 yellow is the Hall input, not a reader pin.
+//   P34 and P35 are input-only, so RST cannot sit on either.
 
-static constexpr int kMosPin = 18;
-static constexpr int kZPin = 34;
-static constexpr int kS0Pin = 27;
-static constexpr int kS1Pin = 14;
-static constexpr int kS2Pin = 12;
-static constexpr int kSensorCount = 7;
+static constexpr int kLed1Pin = 18;
+static constexpr int kLed2Pin = 19;
+static constexpr int kLed3Pin = 23;
+static constexpr int kHallPin = 35;
 
 static constexpr int kAdcMax = 4095;
 static constexpr int kAdcFullScaleMv = 3300;
 static constexpr int kDeltaMv = 250;
-static constexpr uint32_t kBlinkHalfMs = 250;
 static constexpr uint32_t kScanMs = 200;
 static constexpr int kSamples = 8;
 static constexpr int kCalRounds = 16;
-static constexpr int kServoPin = 13;
-static constexpr int kServoChannel = 0;
-static constexpr int kServoBits = 16;
-static constexpr int kServoPeriodUs = 20000;
-static constexpr int kPulse0Us = 544;
-static constexpr int kPulse180Us = 2400;
-static constexpr int kSouthHoldScans = 3;
-static constexpr int kLrcPin = 33;
-static constexpr int kBclkPin = 25;
-static constexpr int kDinPin = 26;
-static constexpr int kSdaPin = 22;
-static constexpr int kSclPin = 21;
-static constexpr int kScreenWidth = 128;
-static constexpr int kScreenHeight = 64;
-static constexpr uint8_t kScreenAddr = 0x3C;
-static constexpr int kRfidSsPin = 5;
-static constexpr int kRfidRstPin = 16;
-static constexpr int kRfidSckPin = 17;
-static constexpr int kRfidMosiPin = 23;
-static constexpr int kRfidMisoPin = 19;
-static constexpr uint32_t kFareMs = 2200;
+static constexpr int kLeaveHoldScans = 2;
+static constexpr uint32_t kBlinkHalfMs = 250;
+static constexpr uint32_t kKeyFlashMs = 400;
+
+static constexpr int kLrcPin = 17;
+static constexpr int kBclkPin = 16;
+static constexpr int kDinPin = 4;
+
+static constexpr int kRfidSsPin = 26;
+static constexpr int kRfidRstPin = 32;
+static constexpr int kRfidSckPin = 33;
+static constexpr int kRfidMosiPin = 25;
+static constexpr int kRfidMisoPin = 34;
 static constexpr uint32_t kCardGoneMs = 800;
 static constexpr uint32_t kCardPollMs = 40;
 
-enum class Lamp : uint8_t { Off, Solid, Blink };
-
-static int gIdleMv[kSensorCount];
-static Lamp gLamp = Lamp::Off;
-static const char *gLampName = "off";
-static bool gAnySouth = false;
-static bool gServoSouth = false;
-static int gSouthMiss = 0;
-
-enum class Clip : uint8_t { None, Crossing, Error, Octopus };
+enum class Clip : uint8_t { None, Alarm, Octopus };
 
 class HeldOutput : public AudioOutputI2S {
  public:
@@ -102,28 +82,25 @@ class HeldOutput : public AudioOutputI2S {
   }
 };
 
+static int gIdleMv = 0;
+static bool gMagnetNear = false;
+static bool gWasNear = false;
+static int gLeaveMiss = 0;
+static bool gArmedKey = false;
+static bool gAlarm = false;
+static uint32_t gKeyFlashUntil = 0;
+
 static HeldOutput *gOut = nullptr;
 static AudioFileSourcePROGMEM *gFile = nullptr;
 static AudioGeneratorMP3 *gMp3 = nullptr;
 static bool gSoundOn = false;
 static Clip gClip = Clip::None;
 static uint32_t gNextStartMs = 0;
-static Adafruit_SSD1306 gDisplay(kScreenWidth, kScreenHeight, &Wire, -1);
-static bool gDisplayOk = false;
+
 static MFRC522 gRfid(kRfidSsPin, kRfidRstPin);
 static bool gRfidOk = false;
-static int gSavedPole = 0;
-static bool gAcceptPole = true;
-static int gPay = 0;
-static uint32_t gPayUntil = 0;
 static bool gCardHeld = false;
 static uint32_t gLastCardMs = 0;
-
-static void selectChannel(int channel) {
-  digitalWrite(kS0Pin, channel & 0x1);
-  digitalWrite(kS1Pin, (channel >> 1) & 0x1);
-  digitalWrite(kS2Pin, (channel >> 2) & 0x1);
-}
 
 static void feedAudio() {
   if (gMp3 != nullptr && gMp3->isRunning()) {
@@ -131,170 +108,122 @@ static void feedAudio() {
   }
 }
 
-static int readChannelMv(int channel) {
-  selectChannel(channel);
-  feedAudio();
-  delayMicroseconds(800);
-  analogRead(kZPin);
+static bool beginClip(const uint8_t *data, unsigned len, Clip clip);
+static void stopSound();
 
+static int readHallMv() {
+  feedAudio();
+  analogRead(kHallPin);
   long sum = 0;
   for (int i = 0; i < kSamples; ++i) {
-    sum += analogRead(kZPin);
+    sum += analogRead(kHallPin);
     delayMicroseconds(80);
   }
   return static_cast<int>((sum / kSamples) * kAdcFullScaleMv / kAdcMax);
 }
 
 static void calibrateIdle() {
-  long sum[kSensorCount] = {};
+  long sum = 0;
   for (int round = 0; round < kCalRounds; ++round) {
-    for (int i = 0; i < kSensorCount; ++i) {
-      sum[i] += readChannelMv(i);
+    sum += readHallMv();
+  }
+  gIdleMv = static_cast<int>(sum / kCalRounds);
+}
+
+static void writeLeds(bool on) {
+  const int level = on ? HIGH : LOW;
+  digitalWrite(kLed1Pin, level);
+  digitalWrite(kLed2Pin, level);
+  digitalWrite(kLed3Pin, level);
+}
+
+static void clearLeds() {
+  gAlarm = false;
+  gKeyFlashUntil = 0;
+  writeLeds(false);
+}
+
+static void startKeyFlash(uint32_t now) {
+  gAlarm = false;
+  gKeyFlashUntil = now + kKeyFlashMs;
+  writeLeds(true);
+}
+
+static void serviceLeds(uint32_t now) {
+  if (gKeyFlashUntil != 0) {
+    if (static_cast<int32_t>(now - gKeyFlashUntil) >= 0) {
+      gKeyFlashUntil = 0;
+      writeLeds(false);
+    } else {
+      writeLeds(true);
     }
-  }
-  for (int i = 0; i < kSensorCount; ++i) {
-    gIdleMv[i] = static_cast<int>(sum[i] / kCalRounds);
-  }
-}
-
-static void updateServoHold(bool southNow) {
-  if (southNow) {
-    gServoSouth = true;
-    gSouthMiss = 0;
     return;
   }
-  if (!gServoSouth) {
+
+  if (!gAlarm) {
+    writeLeds(false);
     return;
   }
-  ++gSouthMiss;
-  if (gSouthMiss >= kSouthHoldScans) {
-    gServoSouth = false;
-    gSouthMiss = 0;
-  }
-}
 
-static void writeServo(bool southPresent) {
-  static int lastAngle = -1;
-  const int angle = southPresent ? 180 : 0;
-  if (angle == lastAngle) {
-    return;
-  }
-  lastAngle = angle;
-  const int pulseUs = southPresent ? kPulse180Us : kPulse0Us;
-  const uint32_t duty =
-      static_cast<uint32_t>(pulseUs) * ((1u << kServoBits) - 1) / kServoPeriodUs;
-  ledcWrite(kServoChannel, duty);
-}
-
-static void setLamp(Lamp lamp) {
+  // Unauthorized open: blink all three LEDs together (~2 Hz).
   static bool blinkOn = false;
   static uint32_t lastToggleMs = 0;
-
-  if (lamp == Lamp::Solid) {
-    digitalWrite(kMosPin, HIGH);
-    return;
-  }
-  if (lamp == Lamp::Off) {
-    digitalWrite(kMosPin, LOW);
-    blinkOn = false;
-    return;
-  }
-
-  const uint32_t now = millis();
   if (now - lastToggleMs >= kBlinkHalfMs) {
     lastToggleMs = now;
     blinkOn = !blinkOn;
-    digitalWrite(kMosPin, blinkOn ? HIGH : LOW);
+    writeLeds(blinkOn);
   }
 }
 
-static void drawBoldLine(int x0, int y0, int x1, int y1, int radius) {
-  for (int dy = -radius; dy <= radius; ++dy) {
-    for (int dx = -radius; dx <= radius; ++dx) {
-      if (dx * dx + dy * dy <= radius * radius) {
-        gDisplay.drawLine(x0 + dx, y0 + dy, x1 + dx, y1 + dy, SSD1306_WHITE);
-      }
+static void playRawBeep() {
+  // Square-wave beep; same I2S pins, no MP3. Pins stay LRC17 BCLK16 DIN4.
+  if (gOut == nullptr) {
+    return;
+  }
+  Serial.println("boot beep raw");
+  gOut->SetOutputModeMono(false);
+  gOut->SetGain(1.0f);
+  gOut->SetBitsPerSample(16);
+  gOut->SetChannels(2);
+  gOut->SetRate(16000);
+  if (!gOut->begin()) {
+    Serial.println("raw beep begin failed");
+    return;
+  }
+  for (int i = 0; i < 8000; ++i) {
+    const int16_t sample = ((i / 8) & 1) ? 22000 : -22000;
+    int16_t frame[2] = {sample, sample};
+    while (!gOut->ConsumeSample(frame)) {
+      delay(1);
     }
   }
+  gOut->SetGain(1.0f);
+  gOut->SetOutputModeMono(true);
+  Serial.println("boot beep raw done");
 }
 
-static void drawTick(int x0, int y0, int x1, int y1, int x2, int y2, int radius) {
-  drawBoldLine(x0, y0, x1, y1, radius);
-  drawBoldLine(x1, y1, x2, y2, radius);
-}
-
-static void drawCross(int left, int top, int right, int bottom, int radius) {
-  drawBoldLine(left, top, right, bottom, radius);
-  drawBoldLine(right, top, left, bottom, radius);
-}
-
-static void initDisplay() {
-  Wire.begin(kSdaPin, kSclPin);
-  gDisplayOk = gDisplay.begin(SSD1306_SWITCHCAPVCC, kScreenAddr);
-  if (!gDisplayOk) {
-    Serial.println("display begin failed");
+static void playBootBeep() {
+  // Same pins as alarm/key. If silent, check amp wiring / VIN 5V / GAIN&SD empty.
+  playRawBeep();
+  Serial.println("boot beep octopus");
+  if (!beginClip(kOctopusMp3, kOctopusMp3Len, Clip::Octopus)) {
+    Serial.println("boot beep failed");
     return;
   }
-  gDisplay.clearDisplay();
-  gDisplay.display();
-}
-
-static void drawFare(const char *text) {
-  const int size = 3;
-  const int width = static_cast<int>(strlen(text)) * 6 * size;
-  const int height = 8 * size;
-  const int left = (kScreenWidth - width) / 2;
-  const int top = (kScreenHeight - height) / 2;
-  gDisplay.setTextSize(size);
-  gDisplay.setTextColor(SSD1306_WHITE);
-  gDisplay.setCursor(left < 0 ? 0 : left, top < 0 ? 0 : top);
-  gDisplay.print(text);
-}
-
-static bool paymentActive() {
-  return gClip == Clip::Error || gClip == Clip::Octopus;
-}
-
-static void showPoles(bool north, bool south) {
-  if (!gDisplayOk) {
-    return;
+  const uint32_t deadline = millis() + 2500;
+  while (gMp3 != nullptr && gMp3->isRunning() &&
+         static_cast<int32_t>(millis() - deadline) < 0) {
+    if (!gMp3->loop()) {
+      break;
+    }
+    delay(1);
   }
-  const uint32_t now = millis();
-  if (gPay != 0 && static_cast<int32_t>(now - gPayUntil) >= 0 && !paymentActive()) {
-    gPay = 0;
-  }
-
-  static int shown = -1;
-  int mark = (north ? 2 : 0) | (south ? 1 : 0);
-  if (gPay > 0) {
-    mark = 8;
-  } else if (gPay < 0) {
-    mark = 16;
-  }
-  if (mark == shown) {
-    return;
-  }
-  shown = mark;
-
-  gDisplay.clearDisplay();
-  if (gPay > 0) {
-    drawFare("+$2.0");
-  } else if (gPay < 0) {
-    drawFare("-$2.0");
-  } else if (south && north) {
-    drawCross(34, 4, 94, 28, 2);
-    drawTick(40, 42, 56, 58, 92, 34, 2);
-  } else if (south) {
-    drawCross(26, 8, 102, 56, 3);
-  } else if (north) {
-    drawTick(30, 34, 54, 56, 102, 10, 3);
-  }
-  gDisplay.display();
+  stopSound();
 }
 
 static void initSound() {
   gOut = new HeldOutput();
-  gFile = new AudioFileSourcePROGMEM(kCrossingMp3, kCrossingMp3Len);
+  gFile = new AudioFileSourcePROGMEM(kAlarmMp3, kAlarmMp3Len);
   const int bytes = AudioGeneratorMP3::preAllocSize();
   void *space = malloc(bytes);
   gMp3 = new AudioGeneratorMP3(space, bytes);
@@ -303,8 +232,12 @@ static void initSound() {
     return;
   }
   gOut->SetPinout(kBclkPin, kLrcPin, kDinPin);
-  gOut->SetGain(0.7);
+  gOut->SetGain(1.0);
   gOut->SetOutputModeMono(true);
+  Serial.printf("sound ready bclk%d lrc%d din%d gain1.0\n", kBclkPin, kLrcPin,
+                kDinPin);
+  Serial.println("amp: VIN->P4 red 5V, GND->P4 black, GAIN/SD empty");
+  playBootBeep();
 }
 
 static bool beginClip(const uint8_t *data, unsigned len, Clip clip) {
@@ -312,7 +245,7 @@ static bool beginClip(const uint8_t *data, unsigned len, Clip clip) {
     return false;
   }
   const uint32_t now = millis();
-  if (clip == Clip::Crossing && static_cast<int32_t>(now - gNextStartMs) < 0) {
+  if (clip == Clip::Alarm && static_cast<int32_t>(now - gNextStartMs) < 0) {
     return false;
   }
   if (gMp3->isRunning()) {
@@ -335,87 +268,60 @@ static bool beginClip(const uint8_t *data, unsigned len, Clip clip) {
   return true;
 }
 
-static bool startSound() {
-  if (gClip == Clip::Crossing && gMp3 != nullptr && gMp3->isRunning()) {
-    return true;
-  }
-  return beginClip(kCrossingMp3, kCrossingMp3Len, Clip::Crossing);
-}
-
 static void stopSound() {
   if (gMp3 != nullptr && gMp3->isRunning()) {
     gMp3->stop();
   }
   gSoundOn = false;
+  gClip = Clip::None;
 }
 
-static void serviceSound(bool want) {
-  if (paymentActive()) {
+static void serviceSound(bool wantAlarm) {
+  if (gClip == Clip::Octopus) {
     if (gMp3 != nullptr && gMp3->isRunning() && gMp3->loop()) {
       return;
     }
     stopSound();
-    gClip = Clip::None;
   }
-  if (!want) {
-    if (gSoundOn || gClip == Clip::Crossing) {
+
+  if (!wantAlarm) {
+    if (gClip == Clip::Alarm) {
       stopSound();
-      gClip = Clip::None;
     }
     return;
   }
-  if (gClip != Clip::Crossing || !gSoundOn || gMp3 == nullptr || !gMp3->isRunning()) {
-    startSound();
+
+  if (gClip != Clip::Alarm || !gSoundOn || gMp3 == nullptr || !gMp3->isRunning()) {
+    if (!beginClip(kAlarmMp3, kAlarmMp3Len, Clip::Alarm)) {
+      Serial.println("alarm start failed");
+    }
     return;
   }
   if (!gMp3->loop()) {
     stopSound();
-    gClip = Clip::None;
-    startSound();
+    beginClip(kAlarmMp3, kAlarmMp3Len, Clip::Alarm);
   }
 }
 
 static void initRfid() {
+  // Same bring-up as gp6: hold RST high before and after PCD_Init.
+  pinMode(kRfidRstPin, OUTPUT);
+  digitalWrite(kRfidRstPin, HIGH);
   SPI.begin(kRfidSckPin, kRfidMisoPin, kRfidMosiPin, kRfidSsPin);
   gRfid.PCD_Init();
+  digitalWrite(kRfidRstPin, HIGH);
   const byte version = gRfid.PCD_ReadRegister(MFRC522::VersionReg);
   gRfidOk = version != 0x00 && version != 0xFF;
   Serial.printf("rfid %s 0x%02x\n", gRfidOk ? "ok" : "fail", version);
 }
 
-static int nearestPole(const int *mv) {
-  int best = -1;
-  int bestAbs = kDeltaMv - 1;
-  for (int i = 0; i < kSensorCount; ++i) {
-    const int delta = mv[i] - gIdleMv[i];
-    const int magnitude = delta < 0 ? -delta : delta;
-    if (magnitude > bestAbs) {
-      bestAbs = magnitude;
-      best = i;
-    }
+static void armKey() {
+  gArmedKey = true;
+  if (gAlarm || gKeyFlashUntil != 0) {
+    clearLeds();
   }
-  if (best < 0) {
-    return 0;
-  }
-  const int delta = mv[best] - gIdleMv[best];
-  if (delta <= -kDeltaMv) {
-    return 1;
-  }
-  if (delta >= kDeltaMv) {
-    return -1;
-  }
-  return 0;
-}
-
-static void rememberPole(const int *mv) {
-  const int pole = nearestPole(mv);
-  if (pole == 0) {
-    gAcceptPole = true;
-    return;
-  }
-  if (gAcceptPole) {
-    gSavedPole = pole;
-  }
+  beginClip(kOctopusMp3, kOctopusMp3Len, Clip::Octopus);
+  Serial.println("key armed quiet-open");
 }
 
 static void pollCard(uint32_t now) {
@@ -431,22 +337,7 @@ static void pollCard(uint32_t now) {
       return;
     }
     gCardHeld = true;
-    const int pole = gSavedPole;
-    gSavedPole = 0;
-    gAcceptPole = false;
-    if (pole == 0) {
-      Serial.println("card no record");
-      return;
-    }
-    gPay = pole;
-    gPayUntil = now + kFareMs;
-    if (pole > 0) {
-      beginClip(kOctopusMp3, kOctopusMp3Len, Clip::Octopus);
-      Serial.println("card N +$2.0 reset");
-    } else {
-      beginClip(kErrorMp3, kErrorMp3Len, Clip::Error);
-      Serial.println("card S -$2.0 reset");
-    }
+    armKey();
     return;
   }
   if (gCardHeld && now - gLastCardMs >= kCardGoneMs) {
@@ -454,38 +345,78 @@ static void pollCard(uint32_t now) {
   }
 }
 
+static bool senseMagnet(int mv) {
+  const int delta = mv - gIdleMv;
+  return delta <= -kDeltaMv || delta >= kDeltaMv;
+}
+
+static void onGateClosed() {
+  if (gAlarm) {
+    Serial.println("gate closed alarm clear");
+  }
+  gArmedKey = false;
+  clearLeds();
+}
+
+static void onGateOpened() {
+  const uint32_t now = millis();
+  if (gArmedKey) {
+    gArmedKey = false;
+    startKeyFlash(now);
+    Serial.println("gate open key flash");
+    return;
+  }
+  gKeyFlashUntil = 0;
+  gAlarm = true;
+  Serial.println("gate open ALARM blink");
+}
+
+static void updateGate(bool nearNow) {
+  if (nearNow) {
+    gLeaveMiss = 0;
+    if (!gWasNear) {
+      gWasNear = true;
+      onGateClosed();
+    }
+    gMagnetNear = true;
+    return;
+  }
+
+  if (!gWasNear) {
+    gMagnetNear = false;
+    return;
+  }
+
+  ++gLeaveMiss;
+  if (gLeaveMiss < kLeaveHoldScans) {
+    return;
+  }
+
+  gWasNear = false;
+  gMagnetNear = false;
+  gLeaveMiss = 0;
+  onGateOpened();
+}
+
 void setup() {
-  digitalWrite(kS2Pin, LOW);
-  pinMode(kS2Pin, OUTPUT);
-  digitalWrite(kS2Pin, LOW);
-
-  digitalWrite(kS0Pin, LOW);
-  digitalWrite(kS1Pin, LOW);
-  pinMode(kS0Pin, OUTPUT);
-  pinMode(kS1Pin, OUTPUT);
-
-  digitalWrite(kMosPin, LOW);
-  pinMode(kMosPin, OUTPUT);
-  digitalWrite(kMosPin, LOW);
+  digitalWrite(kLed1Pin, LOW);
+  digitalWrite(kLed2Pin, LOW);
+  digitalWrite(kLed3Pin, LOW);
+  pinMode(kLed1Pin, OUTPUT);
+  pinMode(kLed2Pin, OUTPUT);
+  pinMode(kLed3Pin, OUTPUT);
+  writeLeds(false);
 
   analogReadResolution(12);
-  analogSetPinAttenuation(kZPin, ADC_11db);
-
-  ledcSetup(kServoChannel, 50, kServoBits);
-  ledcAttachPin(kServoPin, kServoChannel);
-  writeServo(false);
+  analogSetPinAttenuation(kHallPin, ADC_11db);
 
   Serial.begin(115200);
-  initDisplay();
   initRfid();
-  Serial.println("Calibrating. Keep magnets away.");
+  Serial.println("5a gate alarm. Calibrating. Keep magnet away.");
+  Serial.println("pins led18+19+23 hall35 snd17/16/4 rfid26/32/33/25/34");
   calibrateIdle();
   initSound();
-  Serial.print("idle");
-  for (int i = 0; i < kSensorCount; ++i) {
-    Serial.printf(" %d:%d", i + 1, gIdleMv[i]);
-  }
-  Serial.println();
+  Serial.printf("idle hall:%d mV\n", gIdleMv);
 }
 
 void loop() {
@@ -501,53 +432,34 @@ void loop() {
 
   if (now - lastScanMs >= kScanMs) {
     lastScanMs = now;
-    bool anyNorth = false;
-    gAnySouth = false;
-    int mv[kSensorCount];
-
-    for (int i = 0; i < kSensorCount; ++i) {
-      mv[i] = readChannelMv(i);
-      const int delta = mv[i] - gIdleMv[i];
-      if (delta <= -kDeltaMv) {
-        anyNorth = true;
-      } else if (delta >= kDeltaMv) {
-        gAnySouth = true;
-      }
-    }
-
-    gLamp = Lamp::Off;
-    gLampName = "off";
-    if (anyNorth) {
-      gLamp = Lamp::Solid;
-      gLampName = "solid";
-    } else if (gAnySouth) {
-      gLamp = Lamp::Blink;
-      gLampName = "blink";
-    }
-    updateServoHold(gAnySouth);
-    writeServo(gServoSouth);
-    rememberPole(mv);
+    const int mv = readHallMv();
+    const bool near = senseMagnet(mv);
+    updateGate(near);
     feedAudio();
-    serviceSound(gAnySouth);
-    showPoles(anyNorth, gAnySouth);
+    serviceSound(gAlarm);
 
-    for (int i = 0; i < kSensorCount; ++i) {
-      const int delta = mv[i] - gIdleMv[i];
-      Serial.printf("%d:%d", i + 1, mv[i]);
-      if (delta <= -kDeltaMv) {
-        Serial.print("N");
-      } else if (delta >= kDeltaMv) {
-        Serial.print("S");
-      }
-      Serial.print(i + 1 < kSensorCount ? "  " : "");
+    const int delta = mv - gIdleMv;
+    Serial.printf("hall:%d", mv);
+    if (delta <= -kDeltaMv) {
+      Serial.print("N");
+    } else if (delta >= kDeltaMv) {
+      Serial.print("S");
     }
-    Serial.printf("  -> %s servo%d%s%s%s\n", gLampName, gServoSouth ? 180 : 0,
+    const char *ledName = "off";
+    if (gAlarm) {
+      ledName = "blink";
+    } else if (gKeyFlashUntil != 0) {
+      ledName = "flash";
+    }
+    Serial.printf("  gate:%s led:%s%s%s%s\n",
+                  gMagnetNear ? "closed" : "open",
+                  ledName,
                   gSoundOn ? " snd" : "",
-                  gSavedPole > 0 ? " recN" : (gSavedPole < 0 ? " recS" : ""),
-                  gPay > 0 ? " +$2.0" : (gPay < 0 ? " -$2.0" : ""));
+                  gArmedKey ? " key" : "",
+                  gAlarm ? " ALARM" : "");
   }
 
-  setLamp(gLamp);
+  serviceLeds(now);
   feedAudio();
-  serviceSound(gAnySouth);
+  serviceSound(gAlarm);
 }

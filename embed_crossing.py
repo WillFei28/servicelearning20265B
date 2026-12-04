@@ -11,6 +11,7 @@ clips = [
     ("audio/crossing.mp3", "kCrossingMp3", "kCrossingMp3Len"),
     ("audio/error.mp3", "kErrorMp3", "kErrorMp3Len"),
     ("audio/octopus.mp3", "kOctopusMp3", "kOctopusMp3Len"),
+    ("audio/alarm.mp3", "kAlarmMp3", "kAlarmMp3Len"),
 ]
 
 lines = ["#pragma once", "#include <stdint.h>", ""]
