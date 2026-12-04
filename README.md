@@ -122,8 +122,8 @@ P34 同 P35 都只入唔出，所以 RST 唔可以放喺呢兩隻。RST 用 P32 
 
 1. 開機前先開閘（磁石離開）。序列埠 115200，應見 `5a gate alarm. Calibrating.`、`pins led18+19+23 hall35 …`，同 `idle hall:…`。
 2. 合閘：序列埠見 `gate:closed`。三粒 LED 應熄。
-3. 直接開閘：`gate open ALARM`，三粒 LED 亮，喇叭循環播警號。
-4. 合閘熄警號。再拍八達通（見 `key armed quiet-open`），然後開閘：應見 `gate open quiet key`，無燈無警號。
+3. 直接開閘：`gate open ALARM blink`，三粒 LED 閃，喇叭循環播警號。
+4. 合閘熄警號。再拍八達通（見 `key armed quiet-open`），然後開閘：應見 `gate open key flash`，三粒著一下，無警號聲。
 
 上傳：
 
