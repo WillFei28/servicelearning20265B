@@ -120,10 +120,24 @@ P34 同 P35 都只入唔出，所以 RST 唔可以放喺呢兩隻。RST 用 P32 
 
 ## 試機步驟
 
-1. 開機前先開閘（磁石離開）。序列埠 115200，應見 `5a gate alarm. Calibrating.`、`pins led18+19+23 hall35 …`，同 `idle hall:…`。
+1. 開機前先開閘（磁石離開）。序列埠 115200，應見 `5a gate alarm. Calibrating.`、`pins led18+19+23 hall35 …`、`sound ready bclk16 lrc17 din4`，同 `idle hall:…`。開機應先播一次八達通 beep（`boot beep octopus`）。
 2. 合閘：序列埠見 `gate:closed`。三粒 LED 應熄。
-3. 直接開閘：`gate open ALARM blink`，三粒 LED 閃，喇叭循環播警號。
+3. 直接開閘：`gate open ALARM blink`，三粒 LED 閃，喇叭循環播警號；序列埠行尾應有 `snd`。
 4. 合閘熄警號。再拍八達通（見 `key armed quiet-open`），然後開閘：應見 `gate open key flash`，三粒著一下，無警號聲。
+
+### 有燈無聲
+
+跟 `gp2`/`gp6` 再核對喇叭：
+
+| 檢查 | 應為 |
+| --- | --- |
+| LRC / BCLK / DIN | P17 / P16 / P4 **黃色**（唔係 main 的 33/25/26） |
+| VIN | P4 **紅色 5V** |
+| GND | P4 黑色 |
+| GAIN、SD | 留空，唔好接地 |
+| 喇叭 | 接模組喇叭端子兩端 |
+
+開機連 beep 都冇 → 多數是接線或 VIN 未接 5V。有 beep、開閘無 `snd` → 話我知序列埠輸出。
 
 上傳：
 

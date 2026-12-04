@@ -108,6 +108,9 @@ static void feedAudio() {
   }
 }
 
+static bool beginClip(const uint8_t *data, unsigned len, Clip clip);
+static void stopSound();
+
 static int readHallMv() {
   feedAudio();
   analogRead(kHallPin);
@@ -172,6 +175,25 @@ static void serviceLeds(uint32_t now) {
   }
 }
 
+static void playBootBeep() {
+  // Same decoder path as key/alarm. If this is silent, check amp wiring
+  // before debugging the gate logic: LRC17 BCLK16 DIN4 VIN=5V, GAIN/SD empty.
+  Serial.println("boot beep octopus");
+  if (!beginClip(kOctopusMp3, kOctopusMp3Len, Clip::Octopus)) {
+    Serial.println("boot beep failed");
+    return;
+  }
+  const uint32_t deadline = millis() + 2500;
+  while (gMp3 != nullptr && gMp3->isRunning() &&
+         static_cast<int32_t>(millis() - deadline) < 0) {
+    if (!gMp3->loop()) {
+      break;
+    }
+    delay(1);
+  }
+  stopSound();
+}
+
 static void initSound() {
   gOut = new HeldOutput();
   gFile = new AudioFileSourcePROGMEM(kAlarmMp3, kAlarmMp3Len);
@@ -183,8 +205,12 @@ static void initSound() {
     return;
   }
   gOut->SetPinout(kBclkPin, kLrcPin, kDinPin);
-  gOut->SetGain(0.7);
+  gOut->SetGain(1.0);
   gOut->SetOutputModeMono(true);
+  Serial.printf("sound ready bclk%d lrc%d din%d gain1.0\n", kBclkPin, kLrcPin,
+                kDinPin);
+  Serial.println("amp: VIN->P4 red 5V, GND->P4 black, GAIN/SD empty");
+  playBootBeep();
 }
 
 static bool beginClip(const uint8_t *data, unsigned len, Clip clip) {
@@ -239,7 +265,9 @@ static void serviceSound(bool wantAlarm) {
   }
 
   if (gClip != Clip::Alarm || !gSoundOn || gMp3 == nullptr || !gMp3->isRunning()) {
-    beginClip(kAlarmMp3, kAlarmMp3Len, Clip::Alarm);
+    if (!beginClip(kAlarmMp3, kAlarmMp3Len, Clip::Alarm)) {
+      Serial.println("alarm start failed");
+    }
     return;
   }
   if (!gMp3->loop()) {
