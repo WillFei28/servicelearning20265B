@@ -35,11 +35,13 @@
 //   VIN -> P4 red 5V (not 3.3V). GND -> P4 black.
 //   Leave GAIN and SD empty.
 //
-// RC522, 3.3V only (same as gp6). Do not use a red 5V pin.
+// RC522, 3.3V only. Same plug map as gp6. Do not use a red 5V pin.
 //   3.3V -> the middle 3.3V pin. GND -> black under that pin.
+//   Edge 3.3V feeds the gate 49E; middle 3.3V feeds only the RC522.
 //   RST -> yellow 32, SDA -> yellow 26, SCK -> yellow 33,
-//   MOSI -> yellow 25, MISO -> yellow 34. IRQ stays empty.
-// P35 yellow is the Hall input, not a reader pin.
+//   MOSI -> yellow 25, MISO -> yellow 34.
+//   IRQ stays empty. P35 yellow is the Hall input, not a reader pin.
+//   P34 and P35 are input-only, so RST cannot sit on either.
 
 static constexpr int kLed1Pin = 18;
 static constexpr int kLed2Pin = 19;
@@ -205,8 +207,12 @@ static void serviceSound(bool wantAlarm) {
 }
 
 static void initRfid() {
+  // Same bring-up as gp6: hold RST high before and after PCD_Init.
+  pinMode(kRfidRstPin, OUTPUT);
+  digitalWrite(kRfidRstPin, HIGH);
   SPI.begin(kRfidSckPin, kRfidMisoPin, kRfidMosiPin, kRfidSsPin);
   gRfid.PCD_Init();
+  digitalWrite(kRfidRstPin, HIGH);
   const byte version = gRfid.PCD_ReadRegister(MFRC522::VersionReg);
   gRfidOk = version != 0x00 && version != 0xFF;
   Serial.printf("rfid %s 0x%02x\n", gRfidOk ? "ok" : "fail", version);
