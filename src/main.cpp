@@ -8,7 +8,6 @@
 #include "crossing_mp3.h"
 
 // Experiment 5a: gate open alarm.
-// Pin map matches the gp1–gp6 shared board layout for the same parts.
 // The expansion-board jumper is set to 5V, so every red pin is 5V.
 //
 // Gate magnet: one 49E Hall sensor. Gate closed = magnet near.
@@ -29,20 +28,18 @@
 // Red wire to the GPIO yellow pin, black wire to black G.
 // Never wire an LED to a red 5V pin.
 //   LED1 -> yellow 18, LED2 -> yellow 19, LED3 -> yellow R23.
-// R23 is the board print for GPIO23. No servo on this experiment.
 //
-// MAX98357A, 5V supply (same as gp2/gp3/gp4/gp6):
-//   LRC -> yellow 17, BCLK -> yellow 16, DIN -> yellow 4.
-//   VIN -> P4 red 5V (not 3.3V). GND -> P4 black.
-//   Leave GAIN and SD empty.
+// MAX98357A uses the stable main I2S map that already produced sound:
+//   LRC -> yellow 33, BCLK -> yellow 25, DIN -> yellow 26.
+//   VIN -> red 5V, GND -> black G.
+//   SD -> yellow 15 (held high so the amp stays on).
+//   GAIN -> black G (locks gain). Do not ground SD.
 //
-// RC522, 3.3V only. Same plug map as gp6. Do not use a red 5V pin.
+// RC522 moved off the amp pins. 3.3V only. Do not use a red 5V pin.
 //   3.3V -> the middle 3.3V pin. GND -> black under that pin.
-//   Edge 3.3V feeds the gate 49E; middle 3.3V feeds only the RC522.
-//   RST -> yellow 32, SDA -> yellow 26, SCK -> yellow 33,
-//   MOSI -> yellow 25, MISO -> yellow 34.
-//   IRQ stays empty. P35 yellow is the Hall input, not a reader pin.
-//   P34 and P35 are input-only, so RST cannot sit on either.
+//   RST -> yellow 16, SDA -> yellow 5, SCK -> yellow 17,
+//   MOSI -> yellow 14, MISO -> yellow 34. IRQ stays empty.
+//   P35 yellow is the Hall input, not a reader pin.
 
 static constexpr int kLed1Pin = 18;
 static constexpr int kLed2Pin = 19;
@@ -59,14 +56,15 @@ static constexpr int kLeaveHoldScans = 2;
 static constexpr uint32_t kBlinkHalfMs = 250;
 static constexpr uint32_t kKeyFlashMs = 400;
 
-static constexpr int kLrcPin = 17;
-static constexpr int kBclkPin = 16;
-static constexpr int kDinPin = 4;
+static constexpr int kLrcPin = 33;
+static constexpr int kBclkPin = 25;
+static constexpr int kDinPin = 26;
+static constexpr int kAmpSdPin = 15;
 
-static constexpr int kRfidSsPin = 26;
-static constexpr int kRfidRstPin = 32;
-static constexpr int kRfidSckPin = 33;
-static constexpr int kRfidMosiPin = 25;
+static constexpr int kRfidSsPin = 5;
+static constexpr int kRfidRstPin = 16;
+static constexpr int kRfidSckPin = 17;
+static constexpr int kRfidMosiPin = 14;
 static constexpr int kRfidMisoPin = 34;
 static constexpr uint32_t kCardGoneMs = 800;
 static constexpr uint32_t kCardPollMs = 40;
@@ -175,12 +173,38 @@ static void serviceLeds(uint32_t now) {
   }
 }
 
+static void playRawBeep() {
+  // Square-wave beep that does not need the MP3 decoder.
+  if (gOut == nullptr) {
+    return;
+  }
+  Serial.println("boot beep raw");
+  gOut->SetOutputModeMono(false);
+  gOut->SetGain(1.0f);
+  gOut->SetBitsPerSample(16);
+  gOut->SetChannels(2);
+  gOut->SetRate(16000);
+  if (!gOut->begin()) {
+    Serial.println("raw beep begin failed");
+    return;
+  }
+  for (int i = 0; i < 8000; ++i) {
+    const int16_t sample = ((i / 8) & 1) ? 22000 : -22000;
+    int16_t frame[2] = {sample, sample};
+    while (!gOut->ConsumeSample(frame)) {
+      delay(1);
+    }
+  }
+  gOut->SetGain(1.0f);
+  gOut->SetOutputModeMono(true);
+  Serial.println("boot beep raw done");
+}
+
 static void playBootBeep() {
-  // Same decoder path as key/alarm. If this is silent, check amp wiring
-  // before debugging the gate logic: LRC17 BCLK16 DIN4 VIN=5V, GAIN/SD empty.
+  playRawBeep();
   Serial.println("boot beep octopus");
   if (!beginClip(kOctopusMp3, kOctopusMp3Len, Clip::Octopus)) {
-    Serial.println("boot beep failed");
+    Serial.println("boot beep octopus failed");
     return;
   }
   const uint32_t deadline = millis() + 2500;
@@ -195,6 +219,10 @@ static void playBootBeep() {
 }
 
 static void initSound() {
+  digitalWrite(kAmpSdPin, HIGH);
+  pinMode(kAmpSdPin, OUTPUT);
+  digitalWrite(kAmpSdPin, HIGH);
+
   gOut = new HeldOutput();
   gFile = new AudioFileSourcePROGMEM(kAlarmMp3, kAlarmMp3Len);
   const int bytes = AudioGeneratorMP3::preAllocSize();
@@ -207,9 +235,9 @@ static void initSound() {
   gOut->SetPinout(kBclkPin, kLrcPin, kDinPin);
   gOut->SetGain(1.0);
   gOut->SetOutputModeMono(true);
-  Serial.printf("sound ready bclk%d lrc%d din%d gain1.0\n", kBclkPin, kLrcPin,
-                kDinPin);
-  Serial.println("amp: VIN->P4 red 5V, GND->P4 black, GAIN/SD empty");
+  Serial.printf("sound ready bclk%d lrc%d din%d sd%d\n", kBclkPin, kLrcPin,
+                kDinPin, kAmpSdPin);
+  Serial.println("amp: LRC33 BCLK25 DIN26 SD15 VIN=5V GAIN->GND");
   playBootBeep();
 }
 
@@ -384,11 +412,13 @@ void setup() {
   analogSetPinAttenuation(kHallPin, ADC_11db);
 
   Serial.begin(115200);
-  initRfid();
-  Serial.println("5a gate alarm. Calibrating. Keep magnet away.");
-  Serial.println("pins led18+19+23 hall35 snd17/16/4 rfid26/32/33/25/34");
-  calibrateIdle();
+  delay(200);
+  Serial.println("5a gate alarm");
+  Serial.println("pins led18+19+23 hall35 snd33/25/26 sd15 rfid5/16/17/14/34");
   initSound();
+  initRfid();
+  Serial.println("Calibrating. Keep magnet away.");
+  calibrateIdle();
   Serial.printf("idle hall:%d mV\n", gIdleMv);
 }
 
