@@ -13,10 +13,10 @@
 //
 // Gate magnet: one 49E Hall sensor. Gate closed = magnet near.
 // Gate open (magnet leaves) without an Octopus key tap = alarm.
-// Alarm = three LEDs on three pins + looping alarm.mp3 clip.
-// Key tap plays the usual octopus.mp3 beep and allows a quiet open.
-// Octopus (RC522) tap arms a quiet open: magnet may leave with no alarm.
-// Closing the gate again clears alarm and clears the key arm.
+// Alarm = three LEDs blink together + looping alarm.mp3 clip.
+// Key tap plays the usual octopus.mp3 beep and arms a quiet open.
+// Authorized open: three LEDs flash once (brief on), no alarm sound.
+// Closing the gate again clears alarm/flash and clears the key arm.
 //
 // 49E, 3.3V only. Same ADC1 input the groups use as Hall Z:
 //   VCC -> the 3.3V pin at the board edge.
@@ -56,6 +56,8 @@ static constexpr uint32_t kScanMs = 200;
 static constexpr int kSamples = 8;
 static constexpr int kCalRounds = 16;
 static constexpr int kLeaveHoldScans = 2;
+static constexpr uint32_t kBlinkHalfMs = 250;
+static constexpr uint32_t kKeyFlashMs = 400;
 
 static constexpr int kLrcPin = 17;
 static constexpr int kBclkPin = 16;
@@ -86,6 +88,7 @@ static bool gWasNear = false;
 static int gLeaveMiss = 0;
 static bool gArmedKey = false;
 static bool gAlarm = false;
+static uint32_t gKeyFlashUntil = 0;
 
 static HeldOutput *gOut = nullptr;
 static AudioFileSourcePROGMEM *gFile = nullptr;
@@ -129,6 +132,44 @@ static void writeLeds(bool on) {
   digitalWrite(kLed1Pin, level);
   digitalWrite(kLed2Pin, level);
   digitalWrite(kLed3Pin, level);
+}
+
+static void clearLeds() {
+  gAlarm = false;
+  gKeyFlashUntil = 0;
+  writeLeds(false);
+}
+
+static void startKeyFlash(uint32_t now) {
+  gAlarm = false;
+  gKeyFlashUntil = now + kKeyFlashMs;
+  writeLeds(true);
+}
+
+static void serviceLeds(uint32_t now) {
+  if (gKeyFlashUntil != 0) {
+    if (static_cast<int32_t>(now - gKeyFlashUntil) >= 0) {
+      gKeyFlashUntil = 0;
+      writeLeds(false);
+    } else {
+      writeLeds(true);
+    }
+    return;
+  }
+
+  if (!gAlarm) {
+    writeLeds(false);
+    return;
+  }
+
+  // Unauthorized open: blink all three LEDs together (~2 Hz).
+  static bool blinkOn = false;
+  static uint32_t lastToggleMs = 0;
+  if (now - lastToggleMs >= kBlinkHalfMs) {
+    lastToggleMs = now;
+    blinkOn = !blinkOn;
+    writeLeds(blinkOn);
+  }
 }
 
 static void initSound() {
@@ -221,9 +262,8 @@ static void initRfid() {
 
 static void armKey() {
   gArmedKey = true;
-  if (gAlarm) {
-    gAlarm = false;
-    writeLeds(false);
+  if (gAlarm || gKeyFlashUntil != 0) {
+    clearLeds();
   }
   beginClip(kOctopusMp3, kOctopusMp3Len, Clip::Octopus);
   Serial.println("key armed quiet-open");
@@ -259,22 +299,21 @@ static void onGateClosed() {
   if (gAlarm) {
     Serial.println("gate closed alarm clear");
   }
-  gAlarm = false;
   gArmedKey = false;
-  writeLeds(false);
+  clearLeds();
 }
 
 static void onGateOpened() {
+  const uint32_t now = millis();
   if (gArmedKey) {
     gArmedKey = false;
-    gAlarm = false;
-    writeLeds(false);
-    Serial.println("gate open quiet key");
+    startKeyFlash(now);
+    Serial.println("gate open key flash");
     return;
   }
+  gKeyFlashUntil = 0;
   gAlarm = true;
-  writeLeds(true);
-  Serial.println("gate open ALARM");
+  Serial.println("gate open ALARM blink");
 }
 
 static void updateGate(bool nearNow) {
@@ -351,14 +390,21 @@ void loop() {
     } else if (delta >= kDeltaMv) {
       Serial.print("S");
     }
+    const char *ledName = "off";
+    if (gAlarm) {
+      ledName = "blink";
+    } else if (gKeyFlashUntil != 0) {
+      ledName = "flash";
+    }
     Serial.printf("  gate:%s led:%s%s%s%s\n",
                   gMagnetNear ? "closed" : "open",
-                  gAlarm ? "on" : "off",
+                  ledName,
                   gSoundOn ? " snd" : "",
                   gArmedKey ? " key" : "",
                   gAlarm ? " ALARM" : "");
   }
 
+  serviceLeds(now);
   feedAudio();
   serviceSound(gAlarm);
 }
