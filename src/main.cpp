@@ -8,6 +8,8 @@
 #include "crossing_mp3.h"
 
 // Experiment 5a: gate open alarm.
+// Pin map matches the gp1–gp6 shared board layout for the same parts.
+// The expansion-board jumper is set to 5V, so every red pin is 5V.
 //
 // Gate magnet: one 49E Hall sensor. Gate closed = magnet near.
 // Gate open (magnet leaves) without an Octopus key tap = alarm.
@@ -15,26 +17,33 @@
 // Octopus (RC522) tap arms a quiet open: magnet may leave with no alarm.
 // Closing the gate again clears alarm and clears the key arm.
 //
-// 49E (3.3V only):
-//   VCC -> 3V3, GND -> black G, OUT -> yellow 34.
+// 49E, 3.3V only. Same ADC1 input the groups use as Hall Z:
+//   VCC -> the 3.3V pin at the board edge.
+//   GND -> GND under that 3.3V pin.
+//   OUT -> yellow 35 (GPIO35, input-only).
 // Boot with the magnet away so idle calibration is clean. Then close the
-// gate so the magnet sits near the sensor.
+// gate so the magnet sits near the sensor. Marked face toward the magnet.
 //
-// Three 5V LEDs with built-in resistors. Red wire to the GPIO yellow pin,
-// black wire to black G. Never wire an LED to a red 5V pin.
-//   LED1 -> yellow 18, LED2 -> yellow 13, LED3 -> yellow 4.
+// Three 5V LEDs with built-in resistors (gp5 style, plus one more).
+// Red wire to the GPIO yellow pin, black wire to black G.
+// Never wire an LED to a red 5V pin.
+//   LED1 -> yellow 18, LED2 -> yellow 19, LED3 -> yellow R23.
+// R23 is the board print for GPIO23. No servo on this experiment.
 //
-// MAX98357A: LRC -> yellow 33, BCLK -> yellow 25, DIN -> yellow 26.
-// VIN -> red 5V, GND -> black G. Leave GAIN and SD empty.
+// MAX98357A (same as gp2/gp3/gp4/gp6):
+//   LRC -> yellow 17, BCLK -> yellow 16, DIN -> yellow 4.
+//   VIN -> P4 red, GND -> P4 black. Leave GAIN and SD empty.
 //
-// RC522, 3.3V only. Do not use a red 5V pin.
-//   3.3V -> 3V3, GND -> black G, RST -> yellow 16, SDA -> yellow 5,
-//   SCK -> yellow 17, MOSI -> yellow 23, MISO -> yellow 19. IRQ empty.
+// RC522, 3.3V only (same as gp6). Do not use a red 5V pin.
+//   3.3V -> the middle 3.3V pin. GND -> black under that pin.
+//   RST -> yellow 32, SDA -> yellow 26, SCK -> yellow 33,
+//   MOSI -> yellow 25, MISO -> yellow 34. IRQ stays empty.
+// P35 yellow is the Hall input, not a reader pin.
 
 static constexpr int kLed1Pin = 18;
-static constexpr int kLed2Pin = 13;
-static constexpr int kLed3Pin = 4;
-static constexpr int kHallPin = 34;
+static constexpr int kLed2Pin = 19;
+static constexpr int kLed3Pin = 23;
+static constexpr int kHallPin = 35;
 
 static constexpr int kAdcMax = 4095;
 static constexpr int kAdcFullScaleMv = 3300;
@@ -44,15 +53,15 @@ static constexpr int kSamples = 8;
 static constexpr int kCalRounds = 16;
 static constexpr int kLeaveHoldScans = 2;
 
-static constexpr int kLrcPin = 33;
-static constexpr int kBclkPin = 25;
-static constexpr int kDinPin = 26;
+static constexpr int kLrcPin = 17;
+static constexpr int kBclkPin = 16;
+static constexpr int kDinPin = 4;
 
-static constexpr int kRfidSsPin = 5;
-static constexpr int kRfidRstPin = 16;
-static constexpr int kRfidSckPin = 17;
-static constexpr int kRfidMosiPin = 23;
-static constexpr int kRfidMisoPin = 19;
+static constexpr int kRfidSsPin = 26;
+static constexpr int kRfidRstPin = 32;
+static constexpr int kRfidSckPin = 33;
+static constexpr int kRfidMosiPin = 25;
+static constexpr int kRfidMisoPin = 34;
 static constexpr uint32_t kCardGoneMs = 800;
 static constexpr uint32_t kCardPollMs = 40;
 
@@ -302,6 +311,7 @@ void setup() {
   Serial.begin(115200);
   initRfid();
   Serial.println("5a gate alarm. Calibrating. Keep magnet away.");
+  Serial.println("pins led18+19+23 hall35 snd17/16/4 rfid26/32/33/25/34");
   calibrateIdle();
   initSound();
   Serial.printf("idle hall:%d mV\n", gIdleMv);
