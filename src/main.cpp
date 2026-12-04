@@ -13,7 +13,8 @@
 //
 // Gate magnet: one 49E Hall sensor. Gate closed = magnet near.
 // Gate open (magnet leaves) without an Octopus key tap = alarm.
-// Alarm = three LEDs on three pins + looping error clip.
+// Alarm = three LEDs on three pins + looping alarm.mp3 clip.
+// Key tap plays the usual octopus.mp3 beep and allows a quiet open.
 // Octopus (RC522) tap arms a quiet open: magnet may leave with no alarm.
 // Closing the gate again clears alarm and clears the key arm.
 //
@@ -132,7 +133,7 @@ static void writeLeds(bool on) {
 
 static void initSound() {
   gOut = new HeldOutput();
-  gFile = new AudioFileSourcePROGMEM(kErrorMp3, kErrorMp3Len);
+  gFile = new AudioFileSourcePROGMEM(kAlarmMp3, kAlarmMp3Len);
   const int bytes = AudioGeneratorMP3::preAllocSize();
   void *space = malloc(bytes);
   gMp3 = new AudioGeneratorMP3(space, bytes);
@@ -197,12 +198,12 @@ static void serviceSound(bool wantAlarm) {
   }
 
   if (gClip != Clip::Alarm || !gSoundOn || gMp3 == nullptr || !gMp3->isRunning()) {
-    beginClip(kErrorMp3, kErrorMp3Len, Clip::Alarm);
+    beginClip(kAlarmMp3, kAlarmMp3Len, Clip::Alarm);
     return;
   }
   if (!gMp3->loop()) {
     stopSound();
-    beginClip(kErrorMp3, kErrorMp3Len, Clip::Alarm);
+    beginClip(kAlarmMp3, kAlarmMp3Len, Clip::Alarm);
   }
 }
 
