@@ -30,9 +30,10 @@
 //   LED1 -> yellow 18, LED2 -> yellow 19, LED3 -> yellow R23.
 // R23 is the board print for GPIO23. No servo on this experiment.
 //
-// MAX98357A (same as gp2/gp3/gp4/gp6):
+// MAX98357A, 5V supply (same as gp2/gp3/gp4/gp6):
 //   LRC -> yellow 17, BCLK -> yellow 16, DIN -> yellow 4.
-//   VIN -> P4 red, GND -> P4 black. Leave GAIN and SD empty.
+//   VIN -> P4 red 5V (not 3.3V). GND -> P4 black.
+//   Leave GAIN and SD empty.
 //
 // RC522, 3.3V only (same as gp6). Do not use a red 5V pin.
 //   3.3V -> the middle 3.3V pin. GND -> black under that pin.
